@@ -1,4 +1,4 @@
-package lesson04.task8;
+package lesson06.task1;
 
 import javax.swing.ImageIcon;
 
