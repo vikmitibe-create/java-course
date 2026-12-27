@@ -1,86 +1,69 @@
 package lesson06.task2;
 
 import javax.swing.*;
-import java.awt.*;
 import java.io.*;
 import java.net.*;
-import java.nio.file.*;
-import java.util.concurrent.Callable;
-import java.util.function.Consumer;
 
 public class Main {
+    private final JFrame window = new JFrame("Сервер");
+    private final JList<String> list = new JList<>();
+    private final File folder = new File("images");
+
     public static void main(String[] args) {
-        SwingUtilities.invokeLater(Main::server);
+        SwingUtilities.invokeLater(() -> new Main().showWindow());
     }
 
-    static JFrame window(String title, int x) {
-        JFrame frame = new JFrame(title);
-        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setBounds(x, 90, 490, 430);
-        JPanel panel = new JPanel(new BorderLayout(10, 12));
-        panel.setBorder(BorderFactory.createEmptyBorder(15, 15, 15, 15));
-        frame.setContentPane(panel);
-        return frame;
-    }
-
-    // Долгая операция выполняется в фоне, обновление окна — в потоке Swing.
-    static <T> void background(Callable<T> work, Consumer<T> success, JLabel status) {
-        new Thread(() -> {
-            try {
-                T result = work.call();
-                SwingUtilities.invokeLater(() -> success.accept(result));
-            } catch (Exception e) {
-                SwingUtilities.invokeLater(() -> status.setText("Ошибка — " + e.getMessage()));
-            }
-        }).start();
-    }
-
-    static void server() {
-        JFrame frame = window("Сервер • Папка images", 30);
-        JLabel status = new JLabel("Запуск…");
-        JList<String> files = new JList<>();
-        files.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        JButton update = new JButton("Обновить список");
-        frame.add(update, BorderLayout.NORTH);
-        frame.add(new JScrollPane(files));
-        frame.add(status, BorderLayout.SOUTH);
-        // Обновления идут по очереди, чтобы старый список не затёр новый.
-        var updates = java.util.concurrent.Executors.newSingleThreadExecutor();
-        Runnable refresh = () -> updates.execute(() -> {
-            try {
-                Files.createDirectories(Transfer.DIR);
-                try (var paths = Files.list(Transfer.DIR)) {
-                    String[] names = paths.filter(Files::isRegularFile).map(p -> p.getFileName().toString())
-                            .sorted().toArray(String[]::new);
-                    SwingUtilities.invokeLater(() -> files.setListData(names));
-                }
-            } catch (IOException ex) {
-                SwingUtilities.invokeLater(() -> status.setText(ex.getMessage()));
+    private void showWindow() {
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            JOptionPane.showMessageDialog(window, "Не удалось создать папку images");
+            return;
+        }
+        updateList();
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting() && list.getSelectedValue() != null) {
+                String name = list.getSelectedValue();
+                list.clearSelection();
+                openImage(name);
             }
         });
-        update.addActionListener(e -> refresh.run());
-        files.addListSelectionListener(e -> {
-            String name = files.getSelectedValue();
-            if (e.getValueIsAdjusting() || name == null) return;
-            files.clearSelection();
-            background(() -> new ImageIcon(Transfer.decode(Transfer.load(Transfer.DIR.resolve(name)))), icon -> {
-                JFrame view = new JFrame(name);
-                view.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-                view.add(new JScrollPane(new JLabel(icon)));
-                view.setSize(760, 540);
-                view.setLocationRelativeTo(frame);
-                view.setVisible(true);
-            }, status);
-        });
-        frame.setVisible(true);
-        refresh.run();
-        new Thread(() -> {
-            try (ServerSocket server = new ServerSocket(Transfer.PORT, 20, Transfer.HOST)) {
-                SwingUtilities.invokeLater(() -> status.setText("TCP • локальный порт " + Transfer.PORT));
-                Transfer.listen(server, refresh);
-            } catch (IOException e) {
-                SwingUtilities.invokeLater(() -> status.setText("Ошибка сервера — " + e.getMessage()));
+        window.add(new JScrollPane(list));
+        window.setBounds(500, 100, 430, 350);
+        window.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        window.setVisible(true);
+        new Thread(this::startServer).start();
+    }
+
+    private void updateList() {
+        String[] names = folder.list((dir, name) -> new File(dir, name).isFile());
+        if (names != null) list.setListData(names);
+    }
+
+    private void openImage(String name) {
+        File file = new File(folder, name);
+        ImageIcon image = new ImageIcon(file.getPath());
+        JFrame view = new JFrame(name);
+        view.add(new JScrollPane(new JLabel(image)));
+        view.setSize(700, 500);
+        view.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        view.setVisible(true);
+    }
+
+    private void startServer() {
+        try (ServerSocket server = new ServerSocket(5050, 20, InetAddress.getByName("127.0.0.1"))) {
+            while (true) {
+                Socket client = server.accept();
+                new Thread(() -> {
+                    try {
+                        Transfer.receive(client, folder);
+                        SwingUtilities.invokeLater(this::updateList);
+                    } catch (IOException e) {
+                        System.out.println("Ошибка приёма файла: " + e.getMessage());
+                    }
+                }).start();
             }
-        }, "server").start();
+        } catch (IOException e) {
+            SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(window, "Не удалось запустить сервер"));
+        }
     }
 }
